@@ -12,7 +12,10 @@ TEST_PACKAGES:=./pkg/config ./pkg/identity ./pkg/mcp ./pkg/sandbox ./pkg/webapi
 # VERSION can be overridden: make dist VERSION=v1.2.3
 VERSION?=$(DATE)-$(TAG)
 
-LDFLAGS:=-X $(ROOF)/pkg/config.Version=$(VERSION)
+LDFLAGS:=-s -w -X $(ROOF)/pkg/config.Version=$(VERSION)
+
+# GOFLAGS 统一编译参数：trimpath 保证产物可复现（去除本机路径）
+GOFLAGS:=-trimpath
 
 help:
 	@echo "Usage:"
@@ -48,7 +51,7 @@ lint:
 
 build:
 	@mkdir -p dist
-	@GO111MODULE=$(GOMOD) $(GO) build -ldflags "$(LDFLAGS)" -o dist/$(NAME) .
+	@GO111MODULE=$(GOMOD) $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/$(NAME) .
 	@echo "Build complete: dist/$(NAME)"
 
 showver:
@@ -56,19 +59,19 @@ showver:
 
 dist/linux_amd64/$(NAME): $(SOURCES) showver
 	@echo "Building $(NAME) of linux/x64"
-	@mkdir -p dist/linux_amd64 && GO111MODULE=$(GOMOD) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS) -s -w" -o dist/linux_amd64/$(NAME) .
+	@mkdir -p dist/linux_amd64 && GO111MODULE=$(GOMOD) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/linux_amd64/$(NAME) .
 
 dist/linux_arm64/$(NAME): $(SOURCES) showver
 	@echo "Building $(NAME) of linux/arm64"
-	@mkdir -p dist/linux_arm64 && GO111MODULE=$(GOMOD) CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS) -s -w" -o dist/linux_arm64/$(NAME) .
+	@mkdir -p dist/linux_arm64 && GO111MODULE=$(GOMOD) CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/linux_arm64/$(NAME) .
 
 dist/darwin_amd64/$(NAME): $(SOURCES) showver
 	@echo "Building $(NAME) of darwin/x64"
-	@mkdir -p dist/darwin_amd64 && GO111MODULE=$(GOMOD) GOOS=darwin GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS) -w" -o dist/darwin_amd64/$(NAME) .
+	@mkdir -p dist/darwin_amd64 && GO111MODULE=$(GOMOD) GOOS=darwin GOARCH=amd64 $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/darwin_amd64/$(NAME) .
 
 dist/darwin_arm64/$(NAME): $(SOURCES) showver
 	@echo "Building $(NAME) of darwin/arm64"
-	@mkdir -p dist/darwin_arm64 && GO111MODULE=$(GOMOD) GOOS=darwin GOARCH=arm64 $(GO) build -ldflags "$(LDFLAGS) -w" -o dist/darwin_arm64/$(NAME) .
+	@mkdir -p dist/darwin_arm64 && GO111MODULE=$(GOMOD) GOOS=darwin GOARCH=arm64 $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o dist/darwin_arm64/$(NAME) .
 
 dist: vet dist/linux_amd64/$(NAME) dist/linux_arm64/$(NAME) dist/darwin_amd64/$(NAME) dist/darwin_arm64/$(NAME)
 	@echo ""
