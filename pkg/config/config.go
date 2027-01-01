@@ -25,6 +25,10 @@ type ServerConfig struct {
 
 	// EditTimeout MCP edit 工具的单次调用超时
 	EditTimeout time.Duration `envconfig:"EDIT_TIMEOUT" default:"30s" desc:"Timeout for MCP edit tool calls"`
+
+	// AllowedHosts MCP 端点的 Host 头白名单（逗号分隔），防 DNS rebinding。
+	// 可选：为空则不启用白名单校验，保持现有行为。
+	AllowedHosts []string `envconfig:"ALLOWED_HOSTS" desc:"Optional comma-separated Host header allowlist for the MCP endpoint (DNS rebinding guard); empty disables the check"`
 }
 
 type SandboxConfig struct {

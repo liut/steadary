@@ -64,6 +64,11 @@ func TestFileToolsRejectMissingIdentity(t *testing.T) {
 				"edits": []any{map[string]any{"oldText": "old", "newText": "new"}},
 			},
 		},
+		{
+			name: "exec",
+			call: h.handleExec,
+			args: map[string]any{"command": "true"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,5 +94,53 @@ func TestEditValidationReturnsToolErrorBeforeSessionLookup(t *testing.T) {
 	}
 	if !result.IsError || !strings.Contains(resultText(result), "at least one replacement") {
 		t.Fatalf("result=%+v text=%q", result, resultText(result))
+	}
+}
+
+// TestExecToolResultPropagatesCommandFailure 锁定 exec 对 client 的错误反馈契约：
+// cat 缺失文件这类非零退出必须以 isError=true 返回，且 stderr 文本与退出码都在正文中。
+func TestExecToolResultPropagatesCommandFailure(t *testing.T) {
+	tests := []struct {
+		name     string
+		output   string
+		exitCode int
+		wantErr  bool
+		wantIn   []string
+	}{
+		{
+			name:     "success is plain text",
+			output:   "hello",
+			exitCode: 0,
+			wantErr:  false,
+			wantIn:   []string{"hello"},
+		},
+		{
+			name:     "cat missing file surfaces stderr and exit code",
+			output:   "cat: nope.txt: No such file or directory",
+			exitCode: 1,
+			wantErr:  true,
+			wantIn:   []string{"cat: nope.txt: No such file or directory", "[exit code 1]"},
+		},
+		{
+			name:     "failure without output still reports exit code",
+			output:   "",
+			exitCode: 2,
+			wantErr:  true,
+			wantIn:   []string{"(empty output)", "[exit code 2]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := execToolResult(tt.exitCode, tt.output)
+			if result.IsError != tt.wantErr {
+				t.Fatalf("IsError=%v, want %v", result.IsError, tt.wantErr)
+			}
+			text := resultText(result)
+			for _, want := range tt.wantIn {
+				if !strings.Contains(text, want) {
+					t.Fatalf("text=%q, want contains %q", text, want)
+				}
+			}
+		})
 	}
 }

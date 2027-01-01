@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/liut/steadary/pkg/config"
 	"github.com/liut/steadary/pkg/identity"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -565,5 +566,46 @@ func TestModernHTTPIsStatelessAfterLegacyInitialize(t *testing.T) {
 	}
 	if got, want := rpcToolNames(t, message.Result), "edit,exec,read,write"; got != want {
 		t.Fatalf("modern tools=%q, want %q", got, want)
+	}
+}
+
+// TestMCPAllowedHostsGuard 锁定 STEADARY_SERVER_ALLOWED_HOSTS（可选）的传输层契约：
+// 未配置时保持 mcp-go 默认（loopback 绑定下非 loopback Host 仍被默认防护拒绝）；
+// 配置后仅白名单与 loopback Host 放行，白名单条目不带端口时匹配任意端口。
+func TestMCPAllowedHostsGuard(t *testing.T) {
+	original := config.Current.Server.AllowedHosts
+	t.Cleanup(func() { config.Current.Server.AllowedHosts = original })
+	config.Current.Server.AllowedHosts = nil
+
+	// 白名单在 Route() 构造 StreamableHTTPServer 时读取，每个子用例需重建服务器。
+	for _, tt := range []struct {
+		name string
+		hosts []string
+		reqHost string
+		wantStatus int
+	}{
+		{"no allowlist rejects foreign host", nil, "attacker.example", http.StatusForbidden},
+		{"allowlist admits listed host", []string{"steadary.example"}, "steadary.example", http.StatusOK},
+		{"allowlist still rejects others", []string{"steadary.example"}, "attacker.example", http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config.Current.Server.AllowedHosts = tt.hosts
+			srv := newMCPHTTPTestServer(t)
+			resp := postModernRPC(t, srv, mcp.MethodToolsList, nil, func(req *http.Request) {
+				req.Host = tt.reqHost
+			})
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("status=%d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+		})
+	}
+
+	// loopback Host（httptest 默认）在白名单启用时始终放行。
+	config.Current.Server.AllowedHosts = []string{"steadary.example"}
+	srv := newMCPHTTPTestServer(t)
+	resp := postModernRPC(t, srv, mcp.MethodToolsList, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("loopback host status=%d, want %d", resp.StatusCode, http.StatusOK)
 	}
 }

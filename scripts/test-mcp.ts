@@ -180,6 +180,59 @@ async function main() {
     console.error(`  ${resp.result.content[0].text}`);
   });
 
+  await test("exec exit 0 is not flagged as error", async () => {
+    const resp = await mcpRequest("tools/call", {
+      name: "exec",
+      arguments: { owner_id: USER, session_id: SESSION, command: "echo ok" },
+    });
+    if (resp.result?.isError) {
+      throw new Error(`successful exec was flagged: ${resp.result?.content?.[0]?.text}`);
+    }
+    if (resp.result?.content?.[0]?.text !== "ok") {
+      throw new Error(`Unexpected text: ${resp.result?.content?.[0]?.text}`);
+    }
+  });
+
+  await test("exec cat missing file returns tool error with stderr", async () => {
+    const resp = await mcpRequest("tools/call", {
+      name: "exec",
+      arguments: { owner_id: USER, session_id: SESSION, command: "cat /no-such-file-from-mcp-test" },
+    });
+    const text = String(resp.result?.content?.[0]?.text ?? "");
+    if (!resp.result?.isError) {
+      throw new Error(`missing-file exec was not flagged as error: ${text}`);
+    }
+    if (!text.includes("No such file")) {
+      throw new Error(`stderr was not forwarded to client: ${text}`);
+    }
+    if (!text.includes("[exit code 1]")) {
+      throw new Error(`exit code missing from tool error: ${text}`);
+    }
+    console.error(`  ${text.split("\n")[0]}`);
+  });
+
+  await test("exec non-zero exit without output still reports exit code", async () => {
+    const resp = await mcpRequest("tools/call", {
+      name: "exec",
+      arguments: { owner_id: USER, session_id: SESSION, command: "false" },
+    });
+    const text = String(resp.result?.content?.[0]?.text ?? "");
+    if (!resp.result?.isError || !text.includes("[exit code 1]")) {
+      throw new Error(`silent failure not reported: isError=${resp.result?.isError} text=${text}`);
+    }
+  });
+
+  await test("read missing file returns tool error", async () => {
+    const resp = await mcpRequest("tools/call", {
+      name: "read",
+      arguments: { owner_id: USER, session_id: SESSION, path: "definitely-missing-from-mcp-test.txt" },
+    });
+    if (!resp.result?.isError) {
+      throw new Error(`read of missing file was not flagged: ${resp.result?.content?.[0]?.text}`);
+    }
+    console.error(`  ${resp.result?.content?.[0]?.text}`);
+  });
+
   await test("write rejects missing content as a tool error", async () => {
     const resp = await mcpRequest("tools/call", {
       name: "write",

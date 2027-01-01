@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 // 将一些常规字符串转为安全的文件系统路径片段
@@ -180,19 +180,17 @@ func (s *Session) RestartBwrap() error {
 		cmd = buildBwrapFallback(homeDir, s.isolateNet)
 	}
 
-	stderrBuf := &bytes.Buffer{}
-	cmd.Stderr = stderrBuf
-
 	slog.Debug("RestartBwrap: starting bwrap", "args", cmd.Args)
 
 	// 启动新的 bwrap 进程并做存活探测
-	ptmx, alive, waitCh, err := startShell(cmd, stderrBuf)
+	ptmx, alive, waitCh, err := startShell(cmd)
 	if err != nil {
 		return fmt.Errorf("failed to start bwrap: %w", err)
 	}
 	if !alive {
+		diag := drainPTY(ptmx)
 		_ = ptmx.Close()
-		return fmt.Errorf("bwrap exited immediately: %s", stderrBuf.String())
+		return fmt.Errorf("bwrap exited immediately: %s", strings.TrimSpace(diag))
 	}
 
 	// 关闭旧的 ptmx
@@ -224,15 +222,7 @@ func (s *Session) waitExit() {
 		err = s.cmd.Wait()
 	}
 
-	// 读取 stderr
-	stderr := ""
-	if s.cmd.Stderr != nil {
-		if buf, ok := s.cmd.Stderr.(*bytes.Buffer); ok {
-			stderr = buf.String()
-		}
-	}
-
-	// 尝试获取更多退出信息
+	// 读取退出信息（stderr 已并入 PTY，此处无独立缓冲）
 	exitCode := 0
 	if s.cmd.ProcessState != nil {
 		exitCode = s.cmd.ProcessState.ExitCode()
@@ -244,7 +234,7 @@ func (s *Session) waitExit() {
 		overlayStatus = "unmounted with namespace"
 	}
 	slog.Info("bwrap exited", "session", s.id, "error", err,
-		"exitCode", exitCode, "stderr", stderr, "overlay", overlayStatus)
+		"exitCode", exitCode, "overlay", overlayStatus)
 
 	// 不调用 Close，让 overlay 继续存在
 	// session 会在 Manager 中保持，直到明确被删除或者 overlay 失败
@@ -264,10 +254,11 @@ type sessionOptions struct {
 }
 
 // startShell 启动 shell 命令并探测 100ms 内是否立即退出（如 kernel 模式 overlay 挂载失败）。
+// Stdin/Stdout/Stderr 全部接入 PTY：bash 及其子进程的 stderr 对 client 可见，
+// ExecInSession 才能把 cat 缺失文件这类错误信息回传。
 // 返回 PTY、进程是否存活，以及 Wait 结果通道（由 waitExit 消费；存活进程退出后探测
 // goroutine 会把 Wait 结果写入该通道）。
-func startShell(cmd *exec.Cmd, stderr *bytes.Buffer) (ptmx *os.File, alive bool, waitCh chan error, err error) {
-	cmd.Stderr = stderr
+func startShell(cmd *exec.Cmd) (ptmx *os.File, alive bool, waitCh chan error, err error) {
 	ptmx, err = pty.Start(cmd)
 	if err != nil {
 		return nil, false, nil, err
@@ -285,6 +276,27 @@ func startShell(cmd *exec.Cmd, stderr *bytes.Buffer) (ptmx *os.File, alive bool,
 	case <-time.After(100 * time.Millisecond):
 		return ptmx, true, waitCh, nil
 	}
+}
+
+// drainPTY 读取 master 侧已缓冲的输出，用于立即退出进程的诊断信息。
+// 先给刚退出的进程一点时间落缓冲，再置非阻塞读到 EAGAIN/EIO 为止。
+func drainPTY(ptmx *os.File) string {
+	time.Sleep(50 * time.Millisecond)
+	if err := unix.SetNonblock(int(ptmx.Fd()), true); err != nil {
+		return ""
+	}
+	defer func() { _ = unix.SetNonblock(int(ptmx.Fd()), false) }()
+
+	var buf strings.Builder
+	chunk := make([]byte, 4096)
+	for {
+		n, err := ptmx.Read(chunk)
+		buf.Write(chunk[:n])
+		if err != nil {
+			break
+		}
+	}
+	return buf.String()
 }
 
 func newSession(opts sessionOptions) (*Session, error) {
@@ -326,12 +338,9 @@ func newSession(opts sessionOptions) (*Session, error) {
 		}
 	}
 
-	stderrBuf := &bytes.Buffer{}
-	cmd.Stderr = stderrBuf
-
 	slog.Debug("starting bwrap", "driver", opts.driver, "args", cmd.Args, "dir", cmd.Dir)
 
-	ptmx, alive, waitCh, err := startShell(cmd, stderrBuf)
+	ptmx, alive, waitCh, err := startShell(cmd)
 	if err != nil {
 		slog.Error("pty.Start failed", "error", err, "cmd", cmd.Args)
 		_ = overlay.Cleanup()
@@ -344,16 +353,14 @@ func newSession(opts sessionOptions) (*Session, error) {
 	if !alive {
 		slog.Warn("shell exited immediately, falling back to tmpfs mode",
 			"exitCode", cmd.ProcessState.ExitCode(),
-			"stderr", stderrBuf.String())
+			"ptyOutput", drainPTY(ptmx))
 		_ = ptmx.Close()
 		_ = overlay.Umount() // 只卸载不清理目录，fallback 还要复用 home
 
 		// 尝试用不带 overlay 的 bwrap fallback
 		cmd = buildBwrapFallback(homeDir, opts.isolateNet)
-		stderrBuf = &bytes.Buffer{}
-		cmd.Stderr = stderrBuf
 		slog.Debug("starting bwrap fallback", "args", cmd.Args)
-		ptmx, alive, waitCh, err = startShell(cmd, stderrBuf)
+		ptmx, alive, waitCh, err = startShell(cmd)
 		if err != nil {
 			slog.Error("bwrap fallback pty.Start failed", "error", err)
 			_ = overlay.Cleanup()
@@ -362,14 +369,12 @@ func newSession(opts sessionOptions) (*Session, error) {
 		if !alive {
 			slog.Warn("bwrap fallback also exited immediately, trying unshare fallback",
 				"exitCode", cmd.ProcessState.ExitCode(),
-				"stderr", stderrBuf.String())
+				"ptyOutput", drainPTY(ptmx))
 			_ = ptmx.Close()
 
 			// 尝试用 unshare 代替 bwrap
 			cmd = buildUnshareFallback(homeDir, opts.isolateNet)
-			stderrBuf = &bytes.Buffer{}
-			cmd.Stderr = stderrBuf
-			ptmx, alive, waitCh, err = startShell(cmd, stderrBuf)
+			ptmx, alive, waitCh, err = startShell(cmd)
 			if err != nil {
 				slog.Error("unshare fallback pty.Start failed", "error", err)
 				_ = overlay.Cleanup()
@@ -378,7 +383,7 @@ func newSession(opts sessionOptions) (*Session, error) {
 			if !alive {
 				slog.Error("unshare fallback also failed",
 					"exitCode", cmd.ProcessState.ExitCode(),
-					"stderr", stderrBuf.String())
+					"ptyOutput", drainPTY(ptmx))
 				_ = ptmx.Close()
 				_ = overlay.Cleanup()
 				return nil, fmt.Errorf("steadary/session: unshare fallback exited with code %d", cmd.ProcessState.ExitCode())

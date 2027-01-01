@@ -55,9 +55,12 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		timeout = int(req.TimeoutMs)
 	}
 
-	output, _, err := webapi.ExecInSession(sess, req.Command, time.Duration(timeout)*time.Millisecond)
+	exitCode, output, _, err := webapi.ExecInSession(sess, req.Command, time.Duration(timeout)*time.Millisecond)
 	if err != nil {
 		return &pb.ExecResponse{Error: err.Error()}, nil
+	}
+	if exitCode != 0 {
+		return &pb.ExecResponse{Output: output, Error: fmt.Sprintf("command failed with exit code %d", exitCode)}, nil
 	}
 
 	return &pb.ExecResponse{Output: output}, nil

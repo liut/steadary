@@ -43,6 +43,12 @@ services:
       - STEADARY_SANDBOX_MAX_SESSIONS=100
       - STEADARY_SANDBOX_OVERLAY_DRIVER=kernel
       # - STEADARY_SANDBOX_ISOLATE_NETWORK=true  # Optional: isolate each session network
+      # Optional: MCP DNS rebinding guard — allowlist of Host header values,
+      # i.e. the host names / IP literals clients use in the MCP URL
+      # (comma-separated; entry without port matches any port).
+      # NOT a client-IP list. Loopback Host is always allowed. Unset keeps
+      # current behavior.
+      # - STEADARY_SERVER_ALLOWED_HOSTS=mcp.example.com,10.1.2.159
     volumes:
       - steadary-sessions:/tmp/steadary/sessions
     # Option A: Privileged mode (guaranteed to work)

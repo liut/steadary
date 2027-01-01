@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/liut/steadary/pkg/config"
 	"github.com/liut/steadary/pkg/identity"
 	"github.com/liut/steadary/pkg/sandbox"
 	"github.com/liut/steadary/pkg/webapi"
@@ -46,9 +47,13 @@ var _ Router = (*Handler)(nil)
 
 // Route 注册 MCP 路由
 func (h *Handler) Route(mux webapi.Handler) {
-	mux.Handle("/mcp/", server.NewStreamableHTTPServer(h.mcps,
+	opts := []server.StreamableHTTPOption{
 		server.WithHTTPContextFunc(builtContextFromRequest),
-	))
+	}
+	if hosts := config.Current.Server.AllowedHosts; len(hosts) > 0 {
+		opts = append(opts, server.WithAllowedHosts(hosts...))
+	}
+	mux.Handle("/mcp/", server.NewStreamableHTTPServer(h.mcps, opts...))
 }
 
 func builtContextFromRequest(ctx context.Context, r *http.Request) context.Context {
@@ -92,14 +97,25 @@ func (h *Handler) handleExec(ctx context.Context, args map[string]any) (*mcp.Cal
 		return mcp.NewToolResultError("session failed: " + err.Error()), nil
 	}
 
-	output, _, err := webapi.ExecInSession(sess, command, time.Duration(timeout)*time.Millisecond)
+	exitCode, output, _, err := webapi.ExecInSession(sess, command, time.Duration(timeout)*time.Millisecond)
 	if err != nil {
 		slog.Info("exec fail", "cmd", command, "err", err)
 		return mcp.NewToolResultError("exec failed: " + err.Error()), nil
 	}
 
+	return execToolResult(exitCode, output), nil
+}
+
+// execToolResult 将命令输出与退出码组装为 MCP 工具结果：
+// 非零退出码以 isError=true 返回，输出（含 stderr）与 "[exit code N]" 一并反馈给 client。
+func execToolResult(exitCode int, output string) *mcp.CallToolResult {
 	if output == "" {
 		output = "(empty output)"
 	}
-	return mcp.NewToolResultText(output), nil
+	result := mcp.NewToolResultText(output)
+	if exitCode != 0 {
+		result.Content[0] = mcp.NewTextContent(fmt.Sprintf("%s\n\n[exit code %d]", output, exitCode))
+		result.IsError = true
+	}
+	return result
 }
