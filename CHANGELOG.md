@@ -1,5 +1,55 @@
 # Changelog
 
+## v0.4.0
+
+Command failures now reach MCP clients as real errors, and the sandbox shell
+finally shows stderr.
+
+### Features
+
+- **MCP exec failure reporting**: a command that exits non-zero returns a tool
+  error (`isError: true`) whose text carries the merged stdout/stderr and an
+  `[exit code N]` trailer, so `cat` on a missing file lands in the client as an
+  error instead of a silent success
+- **REST exec**: `ExecResponse` gains an `exit_code` field
+- **gRPC exec**: `ExecResponse.error` is now populated on non-zero command
+  exits
+- **DNS rebinding guard**: optional `STEADARY_SERVER_ALLOWED_HOSTS`
+  (comma-separated Host-header allowlist) protects the MCP Streamable HTTP
+  transport; loopback Hosts always pass. Unset by default, which keeps the
+  previous behavior
+
+### Fixed
+
+- **stderr visibility**: the session shell previously diverted all stderr of
+  `bwrap`, `bash`, and every child into an internal buffer that nobody read.
+  stderr is now wired to the PTY, so error output is visible in the WebSocket
+  terminal and in `exec` results. Startup diagnostics for immediately-exited
+  shells are drained from the PTY master instead
+
+### Changed
+
+- **Dependencies**: `mcp-go` bumped `v1.5.0` → `v1.10.0`, picking up
+  Streamable HTTP server hardening from v1.6–v1.10
+- **Build**: dist builds are reproducible (`-trimpath`) and consistently
+  stripped (`-s -w`)
+- **Exec completion marker**: now carries the exit code (`marker <n>`);
+  markers without a numeric exit code no longer complete an exec
+
+### Upgrade Notes
+
+- MCP clients that assumed every `exec` result is a success text must handle
+  `isError: true` for failed commands (the result content format is otherwise
+  unchanged)
+- Deployments still setting `STRATA_*` variables (e.g. containers created
+  before the v0.3.0 rename) must move to `STEADARY_*`; this release does not
+  add compatibility aliases
+
+### Notes
+
+- Verified with unit tests under `-race` (including a real PTY bash suite),
+  and end-to-end MCP suites in both protocol modes on Linux/bwrap hosts
+
 ## v0.3.0
 
 Renamed the project from Strata to Steadary across its source, runtime, build, deployment, and documentation identity, while leaving every API contract unchanged.
